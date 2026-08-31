@@ -68,7 +68,13 @@ warn_unused_configs = true
 disallow_untyped_defs = true
 
 [[tool.mypy.overrides]]
-module = ["faster_whisper", "psutil", "yt_dlp"]
+module = [
+    "faster_whisper",
+    "huggingface_hub",
+    "huggingface_hub.*",
+    "psutil",
+    "yt_dlp",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

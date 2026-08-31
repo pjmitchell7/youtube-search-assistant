@@ -8,36 +8,41 @@ import math
 import os
 import platform
 import time
+from ctypes import wintypes
 from dataclasses import dataclass
 from enum import Enum
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-if platform.system() == "Windows":
-    from ctypes import wintypes
 
-    class FILETIME(ctypes.Structure):
-        _fields_ = [
-            ("dwLowDateTime", wintypes.DWORD),
-            ("dwHighDateTime", wintypes.DWORD),
-        ]
+class FILETIME(ctypes.Structure):
+    _fields_ = [
+        ("dwLowDateTime", wintypes.DWORD),
+        ("dwHighDateTime", wintypes.DWORD),
+    ]
 
-        def to_uint64(self) -> int:
-            return int((self.dwHighDateTime << 32) | self.dwLowDateTime)
+    def to_uint64(self) -> int:
+        return int((self.dwHighDateTime << 32) | self.dwLowDateTime)
 
-    class MEMORYSTATUSEX(ctypes.Structure):
-        _fields_ = [
-            ("dwLength", wintypes.DWORD),
-            ("dwMemoryLoad", wintypes.DWORD),
-            ("ullTotalPhys", ctypes.c_uint64),
-            ("ullAvailPhys", ctypes.c_uint64),
-            ("ullTotalPageFile", ctypes.c_uint64),
-            ("ullAvailPageFile", ctypes.c_uint64),
-            ("ullTotalVirtual", ctypes.c_uint64),
-            ("ullAvailVirtual", ctypes.c_uint64),
-            ("ullAvailExtendedVirtual", ctypes.c_uint64),
-        ]
 
-    _kernel32 = ctypes.windll.kernel32
+class MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wintypes.DWORD),
+        ("dwMemoryLoad", wintypes.DWORD),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
+_GetSystemTimes: Any = None
+_GlobalMemoryStatusEx: Any = None
+_windll = ctypes.__dict__.get("windll")
+if platform.system() == "Windows" and _windll is not None:
+    _kernel32 = _windll.kernel32
     _GetSystemTimes = _kernel32.GetSystemTimes
     _GetSystemTimes.argtypes = [
         ctypes.POINTER(FILETIME),
@@ -49,11 +54,6 @@ if platform.system() == "Windows":
     _GlobalMemoryStatusEx = _kernel32.GlobalMemoryStatusEx
     _GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
     _GlobalMemoryStatusEx.restype = wintypes.BOOL
-else:
-    FILETIME = None  # type: ignore[assignment,misc]
-    MEMORYSTATUSEX = None  # type: ignore[assignment,misc]
-    _GetSystemTimes = None  # type: ignore[assignment]
-    _GlobalMemoryStatusEx = None  # type: ignore[assignment]
 
 
 class SystemState(str, Enum):
