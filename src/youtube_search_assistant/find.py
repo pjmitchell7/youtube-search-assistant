@@ -13,15 +13,59 @@ from datetime import date, datetime
 from difflib import SequenceMatcher
 from typing import Any
 
-from youtube_search_assistant.ingest import CaptureLogger, format_timestamp, normalized_date, ydl_options, yt_dlp
-
+from youtube_search_assistant.ingest import CaptureLogger, normalized_date, ydl_options, yt_dlp
 
 SCRIPT_VERSION = "1.1.0"
 STOPWORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "had", "has",
-    "have", "he", "her", "his", "how", "i", "in", "into", "is", "it", "its", "me", "my",
-    "of", "on", "or", "our", "she", "that", "the", "their", "they", "this", "to", "video",
-    "was", "we", "what", "when", "where", "which", "who", "why", "with", "you", "your",
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "but",
+    "by",
+    "for",
+    "from",
+    "had",
+    "has",
+    "have",
+    "he",
+    "her",
+    "his",
+    "how",
+    "i",
+    "in",
+    "into",
+    "is",
+    "it",
+    "its",
+    "me",
+    "my",
+    "of",
+    "on",
+    "or",
+    "our",
+    "she",
+    "that",
+    "the",
+    "their",
+    "they",
+    "this",
+    "to",
+    "video",
+    "was",
+    "we",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+    "you",
+    "your",
 }
 CHANNEL_NOISE = {"official", "youtube", "channel"}
 
@@ -47,12 +91,21 @@ def similarity(left: str, right: str, *, channel: bool = False) -> float:
     right_normalized = normalize_text(right)
     if not left_normalized or not right_normalized:
         return 0.0
+    if channel:
+        left_compact = left_normalized.replace(" ", "")
+        right_compact = right_normalized.replace(" ", "")
+        if left_compact == right_compact:
+            return 1.0
     sequence = SequenceMatcher(None, left_normalized, right_normalized).ratio()
+    if channel:
+        sequence = max(sequence, SequenceMatcher(None, left_compact, right_compact).ratio())
     left_tokens = tokens(left, channel=channel)
     right_tokens = tokens(right, channel=channel)
     union = left_tokens | right_tokens
     jaccard = len(left_tokens & right_tokens) / len(union) if union else 0.0
     containment = 1.0 if left_normalized in right_normalized or right_normalized in left_normalized else 0.0
+    if channel and (left_compact in right_compact or right_compact in left_compact):
+        containment = 1.0
     return min(1.0, 0.5 * sequence + 0.35 * jaccard + 0.15 * containment)
 
 
@@ -131,8 +184,11 @@ def popularity_score(candidate: dict[str, Any], maximum_views: int, maximum_foll
 
 
 def rank_candidates(
-    candidates: list[dict[str, Any]], spoken_channel: str, remembered_idea: str,
-    after: date | None, before: date | None,
+    candidates: list[dict[str, Any]],
+    spoken_channel: str,
+    remembered_idea: str,
+    after: date | None,
+    before: date | None,
 ) -> list[dict[str, Any]]:
     maximum_views = max((int(item.get("view_count") or 0) for item in candidates), default=0)
     maximum_followers = max((int(item.get("channel_follower_count") or 0) for item in candidates), default=0)
@@ -174,12 +230,23 @@ def rank_candidates(
         )
     ranked.sort(
         key=lambda item: (
-            item["score"], item["signals"]["channel_identity"], item["signals"]["topic_fit"],
+            item["score"],
+            item["signals"]["channel_identity"],
+            item["signals"]["topic_fit"],
             item.get("view_count") or 0,
         ),
         reverse=True,
     )
     return ranked
+
+
+def apply_window_filter(
+    ranked: list[dict[str, Any]], after: date | None, before: date | None
+) -> tuple[list[dict[str, Any]], int]:
+    if not after and not before:
+        return ranked, 0
+    accepted = [item for item in ranked if item["signals"]["inside_date_window"] is True]
+    return accepted, len(ranked) - len(accepted)
 
 
 def search_entries(search_query: str, limit: int, logger: CaptureLogger) -> list[dict[str, Any]]:
@@ -243,9 +310,29 @@ def channel_candidates(videos: list[dict[str, Any]], spoken_channel: str) -> lis
 
 
 def find_videos(
-    spoken_channel: str, remembered_idea: str, after: date | None, before: date | None,
-    *, search_limit: int, enrich_limit: int, result_limit: int,
+    spoken_channel: str,
+    remembered_idea: str,
+    after: date | None = None,
+    before: date | None = None,
+    *,
+    search_limit: int = 24,
+    enrich_limit: int = 8,
+    result_limit: int = 5,
 ) -> dict[str, Any]:
+    spoken_channel = " ".join(spoken_channel.split())
+    remembered_idea = " ".join(remembered_idea.split())
+    if not spoken_channel:
+        raise ValueError("spoken_channel cannot be empty")
+    if not remembered_idea:
+        raise ValueError("remembered_idea cannot be empty")
+    if not 1 <= search_limit <= 100:
+        raise ValueError("search_limit must be between 1 and 100")
+    if not 1 <= enrich_limit <= 30:
+        raise ValueError("enrich_limit must be between 1 and 30")
+    if not 1 <= result_limit <= 10:
+        raise ValueError("result_limit must be between 1 and 10")
+    if after and before and after > before:
+        raise ValueError("after cannot be later than before")
     if yt_dlp is None:
         raise RuntimeError("yt-dlp is required for YouTube discovery.")
     logger = CaptureLogger()
@@ -259,6 +346,7 @@ def find_videos(
     preliminary = rank_candidates(list(deduplicated.values()), spoken_channel, remembered_idea, after, before)
     verified = enrich_entries(preliminary, enrich_limit, logger)
     ranked = rank_candidates(verified, spoken_channel, remembered_idea, after, before)
+    ranked, excluded_by_date = apply_window_filter(ranked, after, before)
     likely_channels = channel_candidates(verified, spoken_channel)
     top_score = ranked[0]["score"] if ranked else 0.0
     runner_up_score = ranked[1]["score"] if len(ranked) > 1 else 0.0
@@ -279,6 +367,7 @@ def find_videos(
             "before": before.isoformat() if before else None,
         },
         "needs_confirmation": True,
+        "excluded_outside_date_window": excluded_by_date,
         "match_assessment": {
             "confidence": confidence,
             "top_score_margin": margin,
@@ -306,7 +395,6 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     # Windows PowerShell may expose a legacy console encoding. JSON escaping keeps
     # emoji and uncommon title characters portable without losing information.
-    json_kwargs = {"ensure_ascii": True, "indent": 2}
     parser = build_parser()
     args = parser.parse_args(argv)
     if not 1 <= args.search_limit <= 100:
@@ -321,16 +409,22 @@ def main(argv: list[str] | None = None) -> int:
         if after and before and after > before:
             parser.error("--after cannot be later than --before")
         result = find_videos(
-            args.channel, args.query, after, before,
-            search_limit=args.search_limit, enrich_limit=args.enrich_limit, result_limit=args.result_limit,
+            args.channel,
+            args.query,
+            after,
+            before,
+            search_limit=args.search_limit,
+            enrich_limit=args.enrich_limit,
+            result_limit=args.result_limit,
         )
-        print(json.dumps(result, **json_kwargs))
+        print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
     except Exception as exc:
         print(
             json.dumps(
                 {"status": "error", "error_type": type(exc).__name__, "message": str(exc)},
-                **json_kwargs,
+                ensure_ascii=True,
+                indent=2,
             ),
             file=sys.stderr,
         )

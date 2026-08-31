@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Hardware Telemetry and Dynamic Concurrency Governor for Friday.
-
-Provides sub-microsecond OS resource inspection (CPU load, available RAM, VRAM),
-15-second low-pass EMA filtering, Schmitt-trigger hysteresis state transitions,
-and dynamic worker concurrency budgeting with a guaranteed 10% system headroom cushion.
-"""
+"""Hardware telemetry and a conservative concurrency planner."""
 
 from __future__ import annotations
 
@@ -15,7 +10,7 @@ import platform
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import NamedTuple, Optional
+from typing import NamedTuple
 
 if platform.system() == "Windows":
     from ctypes import wintypes
@@ -27,7 +22,7 @@ if platform.system() == "Windows":
         ]
 
         def to_uint64(self) -> int:
-            return (self.dwHighDateTime << 32) | self.dwLowDateTime
+            return int((self.dwHighDateTime << 32) | self.dwLowDateTime)
 
     class MEMORYSTATUSEX(ctypes.Structure):
         _fields_ = [
@@ -55,10 +50,10 @@ if platform.system() == "Windows":
     _GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
     _GlobalMemoryStatusEx.restype = wintypes.BOOL
 else:
-    FILETIME = None
-    MEMORYSTATUSEX = None
-    _GetSystemTimes = None
-    _GlobalMemoryStatusEx = None
+    FILETIME = None  # type: ignore[assignment,misc]
+    MEMORYSTATUSEX = None  # type: ignore[assignment,misc]
+    _GetSystemTimes = None  # type: ignore[assignment]
+    _GlobalMemoryStatusEx = None  # type: ignore[assignment]
 
 
 class SystemState(str, Enum):
@@ -72,8 +67,8 @@ class SystemMetrics(NamedTuple):
     ram_used_percent: float
     ram_avail_mb: float
     ram_total_mb: float
-    vram_avail_mb: Optional[float] = None
-    vram_total_mb: Optional[float] = None
+    vram_avail_mb: float | None = None
+    vram_total_mb: float | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +120,7 @@ class TelemetrySensor:
         if not self._is_windows:
             try:
                 import psutil
+
                 cpu_pct = psutil.cpu_percent(interval=None)
                 mem = psutil.virtual_memory()
                 return SystemMetrics(
@@ -134,11 +130,29 @@ class TelemetrySensor:
                     ram_total_mb=round(mem.total / (1024 * 1024), 1),
                 )
             except ImportError:
+                cores = os.cpu_count() or 1
+                getloadavg = os.__dict__.get("getloadavg")
+                try:
+                    cpu_pct = min(100.0, max(0.0, getloadavg()[0] / cores * 100.0)) if callable(getloadavg) else 50.0
+                except OSError:
+                    cpu_pct = 50.0
+                total_mb = 8192.0
+                available_mb = 2048.0
+                if hasattr(os, "sysconf"):
+                    try:
+                        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+                        total_pages = int(os.sysconf("SC_PHYS_PAGES"))
+                        available_pages = int(os.sysconf("SC_AVPHYS_PAGES"))
+                        total_mb = page_size * total_pages / (1024 * 1024)
+                        available_mb = page_size * available_pages / (1024 * 1024)
+                    except (OSError, ValueError):
+                        pass
+                used_pct = 100.0 * (1.0 - available_mb / total_mb) if total_mb else 75.0
                 return SystemMetrics(
-                    cpu_percent=10.0,
-                    ram_used_percent=50.0,
-                    ram_avail_mb=4096.0,
-                    ram_total_mb=8192.0,
+                    cpu_percent=round(cpu_pct, 2),
+                    ram_used_percent=round(used_pct, 1),
+                    ram_avail_mb=round(available_mb, 1),
+                    ram_total_mb=round(total_mb, 1),
                 )
 
         _GetSystemTimes(
@@ -190,10 +204,22 @@ class ResourceGovernor:
         dwell_down_seconds: float = 30.0,
         dwell_up_seconds: float = 5.0,
     ) -> None:
+        if min_workers < 1:
+            raise ValueError("min_workers must be at least 1")
+        resolved_max_workers = max_workers if max_workers is not None else min(8, max(2, os.cpu_count() or 4))
+        if resolved_max_workers < min_workers:
+            raise ValueError("max_workers cannot be lower than min_workers")
+        if not 0 <= theta_low < theta_high < theta_crit <= 100:
+            raise ValueError("load thresholds must satisfy 0 <= low < high < critical <= 100")
+        if tau_seconds <= 0:
+            raise ValueError("tau_seconds must be positive")
+        if dwell_down_seconds < 0 or dwell_up_seconds < 0:
+            raise ValueError("dwell times cannot be negative")
+
         self.sensor = TelemetrySensor()
         self.cpu_cores = os.cpu_count() or 4
-        self.min_workers = max(1, min_workers)
-        self.max_workers = max_workers or min(8, max(2, self.cpu_cores))
+        self.min_workers = min_workers
+        self.max_workers = resolved_max_workers
 
         self.theta_low = theta_low
         self.theta_high = theta_high
@@ -203,7 +229,7 @@ class ResourceGovernor:
         self.dwell_down = dwell_down_seconds
         self.dwell_up = dwell_up_seconds
 
-        self.current_workers = max(1, self.max_workers // 2)
+        self.current_workers = max(self.min_workers, self.max_workers // 2)
         self.smoothed_load = 40.0
         self.state = SystemState.NORMAL
 
@@ -228,9 +254,8 @@ class ResourceGovernor:
         elif self.smoothed_load >= self.theta_high:
             if (now - self.last_state_change_time) >= self.dwell_up or self.state == SystemState.CRITICAL:
                 new_state = SystemState.THROTTLED
-        elif self.smoothed_load <= self.theta_low:
-            if (now - self.last_state_change_time) >= self.dwell_down:
-                new_state = SystemState.NORMAL
+        elif self.smoothed_load <= self.theta_low and (now - self.last_state_change_time) >= self.dwell_down:
+            new_state = SystemState.NORMAL
 
         if new_state != self.state:
             self.state = new_state

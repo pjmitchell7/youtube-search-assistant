@@ -6,15 +6,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 import sys
 from datetime import date
 from typing import Any
 
-from youtube_search_assistant.governor import get_resource_governor
 from youtube_search_assistant.find import date_score, enrich_entries, parse_date, search_entries, similarity, tokens
+from youtube_search_assistant.governor import get_resource_governor
 from youtube_search_assistant.ingest import CaptureLogger, format_timestamp
-
 
 SCRIPT_VERSION = "2.0.0"
 SENSATIONAL = {"shocking", "secret", "destroyed", "exposed", "insane", "must watch", "they lied"}
@@ -22,6 +20,8 @@ SENSATIONAL = {"shocking", "secret", "destroyed", "exposed", "insane", "must wat
 
 def query_variants(objective: str) -> list[str]:
     normalized = " ".join(objective.split())
+    if not normalized:
+        raise ValueError("Research objective cannot be empty.")
     variants = [normalized, f"{normalized} explained", f"{normalized} analysis evidence"]
     result: list[str] = []
     for item in variants:
@@ -66,7 +66,9 @@ def plan_video_partitions(duration_seconds: int, target_slice_seconds: int = 240
     return slices
 
 
-def research_score(candidate: dict[str, Any], objective: str, after: date | None, before: date | None) -> dict[str, Any]:
+def research_score(
+    candidate: dict[str, Any], objective: str, after: date | None, before: date | None
+) -> dict[str, Any]:
     title = candidate.get("title", "")
     description = candidate.get("description", "")[:2000]
     relevance = max(similarity(objective, title), similarity(objective, f"{title} {description}"))
@@ -104,14 +106,29 @@ def research_score(candidate: dict[str, Any], objective: str, after: date | None
     }
 
 
-def apply_window_filter(ranked: list[dict[str, Any]], after: date | None, before: date | None) -> tuple[list[dict[str, Any]], int]:
+def apply_window_filter(
+    ranked: list[dict[str, Any]], after: date | None, before: date | None
+) -> tuple[list[dict[str, Any]], int]:
     if not after and not before:
         return ranked, 0
-    accepted = [item for item in ranked if item["signals"]["inside_date_window"] is not False]
+    accepted = [item for item in ranked if item["signals"]["inside_date_window"] is True]
     return accepted, len(ranked) - len(accepted)
 
 
-def discover(objective: str, after: date | None, before: date | None, search_per_query: int, result_limit: int) -> dict[str, Any]:
+def discover(
+    objective: str,
+    after: date | None = None,
+    before: date | None = None,
+    search_per_query: int = 12,
+    result_limit: int = 12,
+) -> dict[str, Any]:
+    if not 3 <= search_per_query <= 30:
+        raise ValueError("search_per_query must be between 3 and 30")
+    if not 1 <= result_limit <= 30:
+        raise ValueError("result_limit must be between 1 and 30")
+    if after and before and after > before:
+        raise ValueError("after cannot be later than before")
+
     logger = CaptureLogger()
     governor = get_resource_governor()
     budget = governor.update()
@@ -127,7 +144,7 @@ def discover(objective: str, after: date | None, before: date | None, search_per
     preliminary.sort(key=lambda item: (item["research_score"], item["signals"]["relevance"]), reverse=True)
 
     # Verify only the shortlist
-    verified = enrich_entries(preliminary, min(result_limit, 12), logger)
+    verified = enrich_entries(preliminary, result_limit, logger)
     ranked = [research_score(item, objective, after, before) for item in verified]
     ranked.sort(key=lambda item: (item["research_score"], item["signals"]["relevance"]), reverse=True)
     ranked, excluded_by_date = apply_window_filter(ranked, after, before)
@@ -172,7 +189,8 @@ def discover(objective: str, after: date | None, before: date | None, search_per
         "candidates": selected_candidates,
         "next_stage": (
             "fan-out parallel subagents across candidate partition_plans using evidence_contract"
-            if selected_candidates else "refine the search once; do not substitute out-of-window videos without disclosure"
+            if selected_candidates
+            else "refine the search once; do not substitute out-of-window videos without disclosure"
         ),
         "warnings": logger.warnings,
     }
@@ -199,10 +217,21 @@ def main(argv: list[str] | None = None) -> int:
         after, before = parse_date(args.after), parse_date(args.before)
         if after and before and after > before:
             parser.error("--after cannot be later than --before")
-        print(json.dumps(discover(args.objective, after, before, args.search_per_query, args.result_limit), ensure_ascii=True, indent=2))
+        print(
+            json.dumps(
+                discover(args.objective, after, before, args.search_per_query, args.result_limit),
+                ensure_ascii=True,
+                indent=2,
+            )
+        )
         return 0
     except Exception as exc:
-        print(json.dumps({"status": "error", "error_type": type(exc).__name__, "message": str(exc)}, ensure_ascii=True, indent=2), file=sys.stderr)
+        print(
+            json.dumps(
+                {"status": "error", "error_type": type(exc).__name__, "message": str(exc)}, ensure_ascii=True, indent=2
+            ),
+            file=sys.stderr,
+        )
         return 2
 
 

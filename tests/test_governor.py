@@ -1,12 +1,7 @@
 from __future__ import annotations
 
-import sys
 import time
 import unittest
-from pathlib import Path
-
-SRC = Path(__file__).resolve().parents[1] / "src"
-sys.path.insert(0, str(SRC))
 
 from youtube_search_assistant.governor import (
     ResourceGovernor,
@@ -48,6 +43,14 @@ class ResourceGovernorHysteresisTests(unittest.TestCase):
         gov = ResourceGovernor(max_workers=12)
         budget = gov.update()
         self.assertLessEqual(budget.max_network_downloads, 2)
+
+    def test_invalid_worker_range_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            ResourceGovernor(min_workers=4, max_workers=2)
+
+    def test_invalid_threshold_order_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            ResourceGovernor(theta_low=82, theta_high=65)
 
 
 if __name__ == "__main__":

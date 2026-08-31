@@ -16,13 +16,14 @@ import re
 import shutil
 import sys
 import tempfile
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 try:
-    import yt_dlp
+    import yt_dlp as yt_dlp
 except ImportError:  # pragma: no cover - exercised by environment diagnostics
     yt_dlp = None
 
@@ -319,23 +320,20 @@ def choose_caption(info: dict[str, Any], preferred_languages: list[str]) -> dict
 def available_caption_languages(info: dict[str, Any]) -> dict[str, list[str]]:
     return {
         "manual": sorted((info.get("subtitles") or {}).keys()),
-        "automatic": sorted(
-            language
-            for language in (info.get("automatic_captions") or {}).keys()
-            if language != "live_chat"
-        ),
+        "automatic": sorted(language for language in (info.get("automatic_captions") or {}) if language != "live_chat"),
     }
 
 
 def normalize_link(value: str) -> str:
-    value = html.unescape(value).strip().rstrip(".,;:!?)]}\"")
+    value = html.unescape(value).strip().rstrip('.,;:!?)]}"')
     if value.lower().startswith("www."):
         value = f"https://{value}"
     parsed = urlparse(value)
     host = parsed.netloc.lower().split(":")[0]
     if host in {"youtube.com", "www.youtube.com"} and parsed.path == "/redirect":
         query = parse_qs(parsed.query)
-        target = (query.get("q") or query.get("url") or [None])[0]
+        targets = query.get("q") or query.get("url") or []
+        target = targets[0] if targets else None
         if target:
             return unquote(target)
     return value
@@ -468,21 +466,19 @@ def build_chunks(
             return
         c_start = float(current[0]["start"])
         c_end = float(current[-1]["end"])
-        
+
         # Extract pre and post halos for narrative continuity
         pre_halo_segments = [
-            s for s in segments
-            if float(s["end"]) <= c_start and float(s["end"]) >= c_start - halo_seconds
+            s for s in segments if float(s["end"]) <= c_start and float(s["end"]) >= c_start - halo_seconds
         ]
         post_halo_segments = [
-            s for s in segments
-            if float(s["start"]) >= c_end and float(s["start"]) <= c_end + halo_seconds
+            s for s in segments if float(s["start"]) >= c_end and float(s["start"]) <= c_end + halo_seconds
         ]
-        
+
         halo_pre = " ".join(s["text"] for s in pre_halo_segments)
         halo_post = " ".join(s["text"] for s in post_halo_segments)
         core_text = " ".join(segment["text"] for segment in current)
-        
+
         chunks.append(
             {
                 "index": len(chunks) + 1,
@@ -500,12 +496,12 @@ def build_chunks(
         current_characters = 0
         chunk_start = 0.0
 
-    for i, segment in enumerate(segments):
+    for segment in segments:
         if not current:
             chunk_start = float(segment["start"])
         projected = current_characters + len(segment["text"]) + 1
         elapsed = float(segment["end"]) - chunk_start
-        
+
         # Check for sentence boundary snap if elapsed threshold is reached
         if current and (elapsed > target_seconds or projected > max_characters):
             text_ends_sentence = bool(re.search(r"[.!?][\"')\]]?$", current[-1]["text"]))
@@ -578,7 +574,8 @@ def known_video_id(url: str) -> str | None:
         candidate = parsed.path.strip("/").split("/")[0]
         return candidate or None
     if host in YOUTUBE_HOSTS:
-        query_id = (parse_qs(parsed.query).get("v") or [None])[0]
+        query_values = parse_qs(parsed.query).get("v") or []
+        query_id = query_values[0] if query_values else None
         if query_id:
             return query_id
         match = re.search(r"/(?:shorts|live|embed)/([A-Za-z0-9_-]{6,})", parsed.path)
@@ -651,18 +648,13 @@ def local_whisper_snapshot(model_name: str) -> str | None:
     return None
 
 
-def resolve_whisper_model(
-    mode: str, requested_model: str, preferred_languages: list[str]
-) -> tuple[str, str]:
+def resolve_whisper_model(mode: str, requested_model: str, preferred_languages: list[str]) -> tuple[str, str]:
     try:
         from huggingface_hub import snapshot_download
     except ImportError as exc:
         raise RuntimeError("huggingface-hub is required for the local Whisper fallback.") from exc
 
-    if requested_model != "auto":
-        candidates = [requested_model]
-    else:
-        candidates = whisper_model_candidates(preferred_languages)
+    candidates = [requested_model] if requested_model != "auto" else whisper_model_candidates(preferred_languages)
 
     for model_name in candidates:
         local_snapshot = local_whisper_snapshot(model_name)
@@ -681,10 +673,12 @@ def resolve_whisper_model(
             "--audio-fallback download after approving the model download."
         )
 
-    model_name = candidates[0] if requested_model != "auto" else (
-        "small.en"
-        if any(language.lower().split("-")[0] == "en" for language in preferred_languages)
-        else "small"
+    model_name = (
+        candidates[0]
+        if requested_model != "auto"
+        else (
+            "small.en" if any(language.lower().split("-")[0] == "en" for language in preferred_languages) else "small"
+        )
     )
     repository = f"Systran/faster-whisper-{model_name}"
     model_path = snapshot_download(repo_id=repository, local_files_only=False)
@@ -869,10 +863,7 @@ def ingest_video(
                 warnings.append(f"Local audio transcription fallback unavailable: {exc}")
 
     if not metadata_only and not segments:
-        warnings.append(
-            "No usable transcript was produced. "
-            f"Available YouTube caption languages: {available}"
-        )
+        warnings.append(f"No usable transcript was produced. Available YouTube caption languages: {available}")
 
     artifact_paths: dict[str, str] = {
         "ingest": str((video_dir / "ingest.json").resolve()),
@@ -903,10 +894,13 @@ def ingest_video(
             )
     if caption and caption.get("source") == "automatic":
         warnings.append(
-            "Transcript uses automatic captions; verify names, numbers, commands, and code against the video or linked sources."
+            "Transcript uses automatic captions; verify names, numbers, commands, and code against the video "
+            "or linked sources."
         )
 
     if segments:
+        if caption is None:  # Defensive: every transcript source records its provenance.
+            raise RuntimeError("Transcript segments were produced without caption provenance.")
         transcript_payload = {
             "schema_version": SCHEMA_VERSION,
             "video_id": video_id,
@@ -977,7 +971,8 @@ def ingest_video(
 
 
 def playlist_id_from_url(url: str) -> str | None:
-    return (parse_qs(urlparse(url).query).get("list") or [None])[0]
+    values = parse_qs(urlparse(url).query).get("list") or []
+    return values[0] if values else None
 
 
 def playlist_entry_url(entry: dict[str, Any]) -> str | None:
@@ -1030,11 +1025,7 @@ def render_playlist_markdown(manifest: dict[str, Any]) -> str:
 
 def summarize_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     next_entry = next(
-        (
-            entry
-            for entry in manifest.get("entries", [])
-            if not entry.get("unavailable") and not entry.get("processed")
-        ),
+        (entry for entry in manifest.get("entries", []) if not entry.get("unavailable") and not entry.get("processed")),
         None,
     )
     next_summary = None

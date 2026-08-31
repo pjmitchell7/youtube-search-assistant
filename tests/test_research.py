@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import sys
 import unittest
 from datetime import date
-from pathlib import Path
-
-SRC = Path(__file__).resolve().parents[1] / "src"
-sys.path.insert(0, str(SRC))
+from inspect import signature
 
 from youtube_search_assistant.research import (
     apply_window_filter,
+    discover,
     plan_video_partitions,
     query_variants,
     research_score,
@@ -45,13 +42,25 @@ class ResearchRankingTests(unittest.TestCase):
         self.assertGreater(relevant["research_score"], popular["research_score"])
 
     def test_requested_freshness_window_matters(self):
-        recent = research_score(self.candidate(), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30))
-        stale = research_score(self.candidate(upload_date="2024-01-01"), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30))
+        recent = research_score(
+            self.candidate(), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30)
+        )
+        stale = research_score(
+            self.candidate(upload_date="2024-01-01"),
+            "options trading risk management",
+            date(2026, 8, 24),
+            date(2026, 8, 30),
+        )
         self.assertGreater(recent["research_score"], stale["research_score"])
 
     def test_hype_is_a_penalty_not_an_automatic_rejection(self):
         calm = research_score(self.candidate(), "options trading risk management", None, None)
-        hyped = research_score(self.candidate(title="SHOCKING SECRET EXPOSED!!!! options trading risk management"), "options trading risk management", None, None)
+        hyped = research_score(
+            self.candidate(title="SHOCKING SECRET EXPOSED!!!! options trading risk management"),
+            "options trading risk management",
+            None,
+            None,
+        )
         self.assertGreater(calm["research_score"], hyped["research_score"])
 
     def test_query_variants_are_bounded_and_unique(self):
@@ -60,11 +69,48 @@ class ResearchRankingTests(unittest.TestCase):
         self.assertLessEqual(len(variants), 3)
 
     def test_literal_date_window_excludes_verified_stale_results(self):
-        recent = research_score(self.candidate(), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30))
-        stale = research_score(self.candidate(upload_date="2025-01-01"), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30))
+        recent = research_score(
+            self.candidate(), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30)
+        )
+        stale = research_score(
+            self.candidate(upload_date="2025-01-01"),
+            "options trading risk management",
+            date(2026, 8, 24),
+            date(2026, 8, 30),
+        )
         accepted, excluded = apply_window_filter([recent, stale], date(2026, 8, 24), date(2026, 8, 30))
         self.assertEqual(accepted, [recent])
         self.assertEqual(excluded, 1)
+
+    def test_literal_date_window_excludes_undated_results(self):
+        undated = research_score(
+            self.candidate(upload_date=None),
+            "options trading risk management",
+            date(2026, 8, 24),
+            date(2026, 8, 30),
+        )
+        accepted, excluded = apply_window_filter([undated], date(2026, 8, 24), date(2026, 8, 30))
+        self.assertEqual(accepted, [])
+        self.assertEqual(excluded, 1)
+
+    def test_empty_objective_is_rejected(self):
+        with self.assertRaises(ValueError):
+            query_variants("   ")
+
+    def test_discover_has_useful_library_defaults(self):
+        parameters = signature(discover).parameters
+        self.assertIsNone(parameters["after"].default)
+        self.assertIsNone(parameters["before"].default)
+        self.assertEqual(parameters["search_per_query"].default, 12)
+        self.assertEqual(parameters["result_limit"].default, 12)
+
+    def test_discover_rejects_invalid_library_arguments_before_network_work(self):
+        with self.assertRaises(ValueError):
+            discover("topic", search_per_query=2)
+        with self.assertRaises(ValueError):
+            discover("topic", result_limit=31)
+        with self.assertRaises(ValueError):
+            discover("topic", after=date(2026, 8, 31), before=date(2026, 8, 1))
 
     def test_vertical_partitioning_for_short_and_long_videos(self):
         short_slices = plan_video_partitions(1800)

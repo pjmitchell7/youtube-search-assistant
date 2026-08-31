@@ -1,12 +1,7 @@
 from __future__ import annotations
 
 import json
-import sys
 import unittest
-from pathlib import Path
-
-SRC = Path(__file__).resolve().parents[1] / "src"
-sys.path.insert(0, str(SRC))
 
 from youtube_search_assistant.ingest import (
     build_chunks,

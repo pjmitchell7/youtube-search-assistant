@@ -6,6 +6,7 @@ tailored for autonomous agentic workflows and local CLI pipelines.
 
 from __future__ import annotations
 
+from youtube_search_assistant.find import find_videos
 from youtube_search_assistant.governor import (
     ConcurrencyBudget,
     ResourceGovernor,
@@ -29,7 +30,7 @@ from youtube_search_assistant.research import (
     research_score,
 )
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "__version__",
@@ -39,6 +40,7 @@ __all__ = [
     "SystemState",
     "TelemetrySensor",
     "get_resource_governor",
+    "find_videos",
     "build_chapters",
     "build_chunks",
     "choose_caption",
