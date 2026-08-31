@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from datetime import date
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+
+from youtube_search_assistant.research import (
+    apply_window_filter,
+    plan_video_partitions,
+    query_variants,
+    research_score,
+)
+
+
+class ResearchRankingTests(unittest.TestCase):
+    def candidate(self, **updates):
+        base = {
+            "title": "Evidence-based options trading risk management",
+            "description": "Detailed examples of position sizing, drawdown controls, and trade review.",
+            "upload_date": "2026-08-28",
+            "duration_seconds": 1800,
+            "view_count": 25_000,
+            "channel_follower_count": 20_000,
+        }
+        base.update(updates)
+        return base
+
+    def test_relevant_small_source_beats_popular_irrelevant_source(self):
+        relevant = research_score(self.candidate(), "options trading risk management", None, None)
+        popular = research_score(
+            self.candidate(
+                title="Celebrity gaming highlights",
+                description="Funny entertainment clips.",
+                view_count=20_000_000,
+                channel_follower_count=10_000_000,
+            ),
+            "options trading risk management",
+            None,
+            None,
+        )
+        self.assertGreater(relevant["research_score"], popular["research_score"])
+
+    def test_requested_freshness_window_matters(self):
+        recent = research_score(self.candidate(), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30))
+        stale = research_score(self.candidate(upload_date="2024-01-01"), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30))
+        self.assertGreater(recent["research_score"], stale["research_score"])
+
+    def test_hype_is_a_penalty_not_an_automatic_rejection(self):
+        calm = research_score(self.candidate(), "options trading risk management", None, None)
+        hyped = research_score(self.candidate(title="SHOCKING SECRET EXPOSED!!!! options trading risk management"), "options trading risk management", None, None)
+        self.assertGreater(calm["research_score"], hyped["research_score"])
+
+    def test_query_variants_are_bounded_and_unique(self):
+        variants = query_variants("  AI agents  ")
+        self.assertEqual(len(variants), len(set(item.casefold() for item in variants)))
+        self.assertLessEqual(len(variants), 3)
+
+    def test_literal_date_window_excludes_verified_stale_results(self):
+        recent = research_score(self.candidate(), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30))
+        stale = research_score(self.candidate(upload_date="2025-01-01"), "options trading risk management", date(2026, 8, 24), date(2026, 8, 30))
+        accepted, excluded = apply_window_filter([recent, stale], date(2026, 8, 24), date(2026, 8, 30))
+        self.assertEqual(accepted, [recent])
+        self.assertEqual(excluded, 1)
+
+    def test_vertical_partitioning_for_short_and_long_videos(self):
+        short_slices = plan_video_partitions(1800)
+        self.assertEqual(len(short_slices), 1)
+        self.assertEqual(short_slices[0]["strategy"], "full_video")
+
+        long_slices = plan_video_partitions(7500, target_slice_seconds=2400)
+        self.assertGreaterEqual(len(long_slices), 3)
+        self.assertEqual(long_slices[0]["start_seconds"], 0)
+        self.assertEqual(long_slices[0]["halo_pre_seconds"], 0)
+        self.assertEqual(long_slices[0]["halo_post_seconds"], 30)
+        self.assertEqual(long_slices[1]["halo_pre_seconds"], 30)
+        self.assertEqual(long_slices[-1]["end_seconds"], 7500)
+
+
+if __name__ == "__main__":
+    unittest.main()
