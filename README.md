@@ -1,177 +1,151 @@
 # YouTube Search Assistant
 
+[![CI](https://github.com/pjmitchell7/youtube-search-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/pjmitchell7/youtube-search-assistant/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
-[![Tests](https://img.shields.io/badge/Tests-20%2F20%20Passing-brightgreen.svg)](tests/)
 
-A lightweight, resource-aware YouTube discovery and transcript research engine built for autonomous AI agents and local CLI workflows.
+A small, resource-aware toolkit for finding YouTube videos, caching their full available transcripts, and planning transcript-grounded research for AI agents or local workflows.
 
----
+## Why this exists
 
-## Why This Exists
+YouTube research is more useful when an agent can do more than skim titles or produce a generic summary. This project handles the less glamorous parts of that workflow:
 
-Autonomous coding assistants (like Google Antigravity, OpenAI Codex, and Claude Code) are remarkably good at synthesizing technical information, but querying YouTube at scale introduces severe practical bottlenecks:
+- find a half-remembered video from a channel name, topic, and date window;
+- rank research candidates using relevance, freshness, depth, and modest popularity signals;
+- cache complete manual or automatic captions with timestamps and description links;
+- divide long transcripts into sentence-aware chunks with 30-second context halos;
+- recommend a conservative worker budget based on current CPU and memory pressure; and
+- return a compact evidence schema that a parent agent can use for synthesis.
 
-1. **Host Thrashing & Lack of Hardware Awareness:** Spawning multiple concurrent worker processes to ingest and process videos easily maxes out CPU and RAM, especially when running resource-intensive local applications (like DAWs, IDEs, or large browser sessions).
-2. **Context Window Inflation:** Echoing full 15,000-word transcripts directly into parent agent context windows triggers rapid rate-limit depletion and degrades model reasoning.
-3. **Edge Rate Limits (HTTP 429):** Rapid unthrottled API requests trigger YouTube anti-bot mechanisms and IP blocks.
-4. **Boundary Fractures:** Arbitrary character-based transcript chunking cuts mid-sentence, destroying semantic context across worker boundaries.
+The package is intentionally a planner and ingestion library, not a bundled multi-agent runtime. It returns candidate, partition, concurrency, and evidence plans; the calling agent is responsible for honoring those limits and running any workers.
 
-`youtube-search-assistant` solves these issues with a zero-overhead hardware governor, a strict network arbiter, sentence-boundary snapping with 30-second context halos, and a compact evidence contract.
-
----
-
-## Architecture Overview
+## Architecture
 
 ![YouTube Search Assistant Architecture](docs/architecture.png)
 
-### Key Engineering Invariants
+The resource governor uses direct Win32 telemetry on Windows. On Linux and macOS it uses `psutil` when the `telemetry` extra is installed, with a conservative standard-library fallback. Its EMA, hysteresis, and dwell periods are there to keep recommendations from bouncing around when another desktop application briefly becomes busy.
 
-- **Sub-Microsecond Win32 Kernel Telemetry:** Direct Win32 `ctypes` bindings (`GetSystemTimes` and `GlobalMemoryStatusEx`) sample hardware headroom in $<1.5\,\mu\text{s}$ with $<0.001\%$ CPU overhead.
-- **Anti-Chatter Hysteresis Governor:** Uses a 15-second Exponential Moving Average (EMA) low-pass filter with a 17% Schmitt Trigger deadband ($65\%$ to $82\%$) and 30-second dwell cooldown, preventing worker pool oscillation during transient 2-second application launches.
-- **Guaranteed 10% System Cushion:** Dynamic worker allocation automatically scales down to maintain a safety buffer for other desktop tasks.
-- **Strict Network Arbiter ($C_{\text{net}} \le 2$):** Hard-caps concurrent video downloads with randomized jitter, eliminating HTTP 429 edge blocks.
-- **Sentence Snapping & 30s Context Halos:** Automatically snaps vertical chunk slices to sentence terminators (`.`, `!`, `?`) and acoustic pauses, injecting 30-second bidirectional context halos to preserve narrative continuity.
-- **Dense Evidence Contract:** Subagents return strictly structured, timestamp-anchored JSON summaries ($\le 5\%$ token size), forbidding raw transcript echos in parent context.
+The package's own YouTube requests are serial. A research plan recommends no more than two concurrent network operations for an external worker runner, but it does not claim to prevent every rate limit or enforce that ceiling outside this process.
 
----
-
-## Ecosystem Verification & Compatibility
-
-Every release is verified against automated integration test suites across primary AI coding environments:
-
-| Environment / Harness | Status | Verification Scope |
-| :--- | :--- | :--- |
-| **Google Antigravity** | ✅ Verified | Tool execution, subagent orchestration, streaming telemetry |
-| **OpenAI Codex** | ✅ Verified | CLI subcommands, AST parsing, sandboxed execution |
-| **Claude Code** | 🔄 Planned | Skill protocol bridge and tool hooks (planned for next release) |
-| **Local CLI (Python 3.10–3.12)** | ✅ Verified | Windows (x64) direct Win32 ctypes, Linux & macOS fallback |
-
----
-
-## Installation
+## Install
 
 ```bash
-# Clone the repository
 git clone https://github.com/pjmitchell7/youtube-search-assistant.git
 cd youtube-search-assistant
-
-# Install dependencies (only yt-dlp is required)
 pip install -e .
 ```
 
----
+Optional extras:
+
+```bash
+# Better cross-platform hardware telemetry
+pip install -e ".[telemetry]"
+
+# Local speech-to-text when a video has no usable captions
+pip install -e ".[transcription]"
+```
+
+Local transcription also requires `ffmpeg`. It is never downloaded or started unless you explicitly select the download fallback.
 
 ## Quickstart
 
-### 1. Command-Line Interface
+### Find a remembered video
 
-#### Autonomous Research Planning
-Discover relevant videos, inspect live hardware capacity, and generate an execution plan:
+Channel names are treated as fuzzy clues, so punctuation, spacing, and small voice-transcription mistakes do not need to be exact.
+
 ```bash
-youtube-search-assistant research --objective "recreating guitar tones in DAW" --result-limit 3
+youtube-search-assistant find \
+  --channel "Your Rage Gaming" \
+  --query "Kai arguing with Rakai in Among Us" \
+  --after 2026-08-01
 ```
 
-**Example Output:**
-```json
-{
-  "schema_version": "2.0",
-  "objective": "recreating guitar tones in DAW",
-  "concurrency_plan": {
-    "recommended_workers": 4,
-    "max_network_downloads": 2,
-    "system_state": "NORMAL",
-    "smoothed_load_pct": 40.0,
-    "available_ram_gb": 5.2,
-    "allow_local_whisper": true,
-    "total_workload_duration": "59:07",
-    "total_partitions_to_execute": 3
-  },
-  "evidence_contract": {
-    "required_fields": [
-      "video_id",
-      "timestamp_start",
-      "timestamp_end",
-      "claim_or_technique",
-      "verbatim_quote",
-      "confidence_score"
-    ],
-    "max_tokens_per_worker_summary": 400,
-    "forbid_raw_transcript_echo": true
-  },
-  "candidates": [
-    {
-      "id": "UUbyZwXjQ-8",
-      "title": "TONE CHALLENGE | Recreating the BEST guitar sounds!",
-      "duration_seconds": 805,
-      "research_score": 59.05,
-      "partition_plan": [
-        {
-          "partition_index": 1,
-          "start_seconds": 0,
-          "end_seconds": 805,
-          "start_label": "00:00",
-          "end_label": "13:25",
-          "strategy": "full_video"
-        }
-      ]
-    }
-  ]
-}
-```
+When you supply a date window, undated and out-of-range videos are excluded from the returned candidates.
 
-#### Deterministic Video Ingestion
-Ingest full transcripts and metadata for a specific video:
+### Build a research plan
+
 ```bash
-youtube-search-assistant ingest "https://www.youtube.com/watch?v=UUbyZwXjQ-8"
+youtube-search-assistant research \
+  --objective "recreating guitar tones in a DAW" \
+  --after 2026-08-01 \
+  --result-limit 5
 ```
 
-#### System Telemetry Status
-Inspect current hardware load and governor allocation:
+An explicit date window is literal: candidates without a verified upload date are left out rather than silently treated as current.
+
+### Cache a transcript
+
+```bash
+youtube-search-assistant ingest "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+The default transcript order is manual captions, automatic captions, then already-cached audio. To permit a fresh audio download and local transcription:
+
+```bash
+youtube-search-assistant ingest "https://www.youtube.com/watch?v=VIDEO_ID" \
+  --audio-fallback download \
+  --whisper-model auto
+```
+
+### Register or process a playlist
+
+A plain playlist URL creates or refreshes a manifest without ingesting the whole playlist:
+
+```bash
+youtube-search-assistant ingest "https://www.youtube.com/playlist?list=PLAYLIST_ID"
+```
+
+You can then process only the next unprocessed item, or an explicit bounded batch:
+
+```bash
+youtube-search-assistant ingest "PLAYLIST_URL" --playlist-mode next
+youtube-search-assistant ingest "PLAYLIST_URL" --playlist-mode all --max-videos 5
+```
+
+### Inspect the current resource budget
+
 ```bash
 youtube-search-assistant status
 ```
 
----
+All successful commands write JSON to standard output. Runtime failures write machine-readable JSON to standard error and return a non-zero exit code.
 
-### 2. Python API
+## Python API
 
 ```python
-from youtube_search_assistant import discover, get_resource_governor
+from youtube_search_assistant import discover, find_videos, get_resource_governor
 
-# Check live hardware capacity
-governor = get_resource_governor()
-budget = governor.update()
-print(f"State: {budget.state}, Worker Budget: {budget.max_worker_concurrency}")
+budget = get_resource_governor().update()
+print(budget.state, budget.max_worker_concurrency)
 
-# Run multi-query research discovery
-plan = discover(
-    objective="guitar amp modeling techniques",
-    result_limit=5
-)
-
+plan = discover("guitar amp modeling techniques", result_limit=5)
 for candidate in plan["candidates"]:
-    print(f"[{candidate['research_score']}] {candidate['title']} ({candidate['duration_seconds']}s)")
+    print(candidate["research_score"], candidate["title"])
+
+matches = find_videos("Fireship", "Rust in 100 seconds", result_limit=3)
+print(matches["video_candidates"][0]["title"])
 ```
 
----
+`ingest_video` accepts an explicit cache path and language order for applications that want to own their storage layout. The CLI supplies sensible local defaults.
 
-## Running Tests
+## Development
 
-Run the full test suite (no network calls required for unit tests):
+The unit suite does not require network access:
+
 ```bash
-pytest
-# or
-python -m unittest discover -s tests
+pip install -e ".[dev]"
+python -m ruff format --check .
+python -m ruff check .
+python -m mypy src
+python -m pytest
+python -m build
 ```
 
----
+CI runs the same checks on Python 3.10, 3.11, and 3.12. Live YouTube behavior still depends on YouTube, `yt-dlp`, the selected video's caption availability, and the network environment, so it should be exercised separately before a release.
 
 ## Contributing
 
-Pull requests are welcome! If you're adding support for a new agent ecosystem or platform telemetry provider, please include corresponding unit tests and adhere to our zero-unnecessary-dependencies principle.
-
----
+Pull requests are welcome. Keep dependencies purposeful, preserve machine-readable output, and add a focused test for behavior changes.
 
 ## License
 
