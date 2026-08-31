@@ -47,6 +47,20 @@ pip install -e ".[transcription]"
 
 Local transcription also requires `ffmpeg`. It is never downloaded or started unless you explicitly select the download fallback.
 
+## Three jobs, one mental model
+
+Use the lightest mode that fits the job:
+
+| What you have | What to use | What it does |
+| --- | --- | --- |
+| A YouTube link | **Absorb** (`ingest`) | Caches that video's full available transcript. It does not search for other videos. |
+| Clues about one video | **Find** | Resolves the most likely match, returning one result when confidence is high and at most three when it is not. |
+| A question, but no chosen videos | **Research** | Searches across videos and builds a bounded evidence plan. |
+
+In the Friday/Codex skill, those map to `$youtube <link>`, `$youtube find ...`, and `$youtube research ...`. Some clients also support `/youtube` as a slash-style alias. Installing this standalone Python package gives you the `youtube-search-assistant` commands shown below.
+
+The original shortcut is still the default: `$youtube <link> [what you want to know]` absorbs that one source and answers the request. Add `find` only when you do not have the link, and add `research` only when you want the assistant to choose among multiple videos.
+
 ## Quickstart
 
 ### Find a remembered video
@@ -55,19 +69,19 @@ Channel names are treated as fuzzy clues, so punctuation, spacing, and small voi
 
 ```bash
 youtube-search-assistant find \
-  --channel "Your Rage Gaming" \
-  --query "Kai arguing with Rakai in Among Us" \
-  --after 2026-08-01
+  --channel "IGN" \
+  --query "review of HBO's Lanterns" \
+  --after 2026-08-01 \
+  --result-limit 1
 ```
 
-When you supply a date window, undated and out-of-range videos are excluded from the returned candidates.
+The finder verifies four candidates first and expands to at most eight only when the match remains ambiguous. When you supply a date window, undated and out-of-range videos are excluded from the returned candidates.
 
 ### Build a research plan
 
 ```bash
 youtube-search-assistant research \
-  --objective "recreating guitar tones in a DAW" \
-  --after 2026-08-01 \
+  --objective "Which evidence-based habits help adults improve sleep quality?" \
   --result-limit 5
 ```
 
@@ -118,11 +132,11 @@ from youtube_search_assistant import discover, find_videos, get_resource_governo
 budget = get_resource_governor().update()
 print(budget.state, budget.max_worker_concurrency)
 
-plan = discover("guitar amp modeling techniques", result_limit=5)
+plan = discover("evidence-based ways to improve sleep quality", result_limit=5)
 for candidate in plan["candidates"]:
     print(candidate["research_score"], candidate["title"])
 
-matches = find_videos("Fireship", "Rust in 100 seconds", result_limit=3)
+matches = find_videos("IGN", "review of HBO's Lanterns", result_limit=1)
 print(matches["video_candidates"][0]["title"])
 ```
 

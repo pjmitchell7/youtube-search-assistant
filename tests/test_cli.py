@@ -26,6 +26,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertEqual(json.loads(output.getvalue())["video_candidates"][0]["title"], "Match")
         find_videos.assert_called_once()
+        self.assertEqual(find_videos.call_args.kwargs["result_limit"], 3)
 
     @patch("youtube_search_assistant.cli.process_playlist")
     def test_pure_playlist_defaults_to_manifest_mode(self, process_playlist) -> None:

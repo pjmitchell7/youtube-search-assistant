@@ -15,7 +15,7 @@ from typing import Any
 
 from youtube_search_assistant.ingest import CaptureLogger, normalized_date, ydl_options, yt_dlp
 
-SCRIPT_VERSION = "1.1.0"
+SCRIPT_VERSION = "1.2.0"
 STOPWORDS = {
     "a",
     "an",
@@ -309,6 +309,24 @@ def channel_candidates(videos: list[dict[str, Any]], spoken_channel: str) -> lis
     )[:5]
 
 
+def assess_match(ranked: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize whether the leading candidate is decisive enough to stop."""
+    top_score = ranked[0]["score"] if ranked else 0.0
+    runner_up_score = ranked[1]["score"] if len(ranked) > 1 else 0.0
+    margin = round(top_score - runner_up_score, 2)
+    if ranked and top_score >= 70 and margin >= 8 and ranked[0]["signals"]["channel_identity"] >= 0.75:
+        confidence = "high"
+    elif ranked and top_score >= 55:
+        confidence = "medium"
+    else:
+        confidence = "low"
+    return {
+        "confidence": confidence,
+        "top_score_margin": margin,
+        "ambiguous": confidence != "high" or margin < 8,
+    }
+
+
 def find_videos(
     spoken_channel: str,
     remembered_idea: str,
@@ -317,7 +335,7 @@ def find_videos(
     *,
     search_limit: int = 24,
     enrich_limit: int = 8,
-    result_limit: int = 5,
+    result_limit: int = 3,
 ) -> dict[str, Any]:
     spoken_channel = " ".join(spoken_channel.split())
     remembered_idea = " ".join(remembered_idea.split())
@@ -344,19 +362,28 @@ def find_videos(
         if key and key not in deduplicated:
             deduplicated[key] = entry
     preliminary = rank_candidates(list(deduplicated.values()), spoken_channel, remembered_idea, after, before)
-    verified = enrich_entries(preliminary, enrich_limit, logger)
+    fast_pass_limit = min(4, enrich_limit)
+    verified = enrich_entries(preliminary, fast_pass_limit, logger)
     ranked = rank_candidates(verified, spoken_channel, remembered_idea, after, before)
     ranked, excluded_by_date = apply_window_filter(ranked, after, before)
+    assessment = assess_match(ranked)
+    expanded = False
+    if assessment["confidence"] != "high" and enrich_limit > fast_pass_limit and len(preliminary) > fast_pass_limit:
+        remaining_limit = min(enrich_limit, len(preliminary)) - fast_pass_limit
+        verified.extend(
+            enrich_entries(
+                preliminary[fast_pass_limit:enrich_limit],
+                remaining_limit,
+                logger,
+            )
+        )
+        ranked = rank_candidates(verified, spoken_channel, remembered_idea, after, before)
+        ranked, excluded_by_date = apply_window_filter(ranked, after, before)
+        assessment = assess_match(ranked)
+        expanded = True
+
     likely_channels = channel_candidates(verified, spoken_channel)
-    top_score = ranked[0]["score"] if ranked else 0.0
-    runner_up_score = ranked[1]["score"] if len(ranked) > 1 else 0.0
-    margin = round(top_score - runner_up_score, 2)
-    if ranked and top_score >= 70 and margin >= 8 and ranked[0]["signals"]["channel_identity"] >= 0.75:
-        confidence = "high"
-    elif ranked and top_score >= 55:
-        confidence = "medium"
-    else:
-        confidence = "low"
+    candidate_limit = 1 if assessment["confidence"] == "high" else result_limit
     return {
         "schema_version": "1.0",
         "script_version": SCRIPT_VERSION,
@@ -369,12 +396,12 @@ def find_videos(
         "needs_confirmation": True,
         "excluded_outside_date_window": excluded_by_date,
         "match_assessment": {
-            "confidence": confidence,
-            "top_score_margin": margin,
-            "ambiguous": confidence != "high" or margin < 8,
+            **assessment,
+            "expanded_beyond_fast_pass": expanded,
+            "verified_candidate_count": len(verified),
         },
         "channel_candidates": likely_channels,
-        "video_candidates": ranked[:result_limit],
+        "video_candidates": ranked[:candidate_limit],
         "warnings": logger.warnings,
     }
 
@@ -387,7 +414,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--before", help="Inclusive latest upload date, YYYY-MM-DD")
     parser.add_argument("--search-limit", type=int, default=24, help="Initial YouTube search result count")
     parser.add_argument("--enrich-limit", type=int, default=8, help="Candidates to verify with full metadata")
-    parser.add_argument("--result-limit", type=int, default=5, help="Final candidates to return")
+    parser.add_argument(
+        "--result-limit",
+        type=int,
+        default=3,
+        help="Maximum candidates to return when the match is ambiguous",
+    )
     parser.add_argument("--version", action="version", version=SCRIPT_VERSION)
     return parser
 

@@ -50,8 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
     find_parser.add_argument("--query", required=True, help="Remembered topic or idea")
     add_date_window(find_parser)
     find_parser.add_argument("--search-limit", type=int, default=24, help="Initial YouTube result count")
-    find_parser.add_argument("--enrich-limit", type=int, default=8, help="Candidates to verify")
-    find_parser.add_argument("--result-limit", type=int, default=5, help="Final candidate limit")
+    find_parser.add_argument("--enrich-limit", type=int, default=8, help="Maximum candidates to verify")
+    find_parser.add_argument("--result-limit", type=int, default=3, help="Maximum candidates when a match is ambiguous")
 
     ingest_parser = subparsers.add_parser("ingest", help="Cache video transcripts or register a playlist")
     ingest_parser.add_argument("url", help="YouTube video or playlist URL")
