@@ -142,6 +142,8 @@ def discover(
                 deduplicated[key] = entry
     preliminary = [research_score(item, objective, after, before) for item in deduplicated.values()]
     preliminary.sort(key=lambda item: (item["research_score"], item["signals"]["relevance"]), reverse=True)
+    if after or before:
+        preliminary = [item for item in preliminary if item["signals"]["inside_date_window"] is not False]
 
     # Verify only the shortlist
     verified = enrich_entries(preliminary, result_limit, logger)

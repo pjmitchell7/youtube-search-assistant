@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from datetime import date
 from inspect import signature
+from unittest.mock import patch
 
 from youtube_search_assistant.research import (
     apply_window_filter,
@@ -92,6 +93,42 @@ class ResearchRankingTests(unittest.TestCase):
         accepted, excluded = apply_window_filter([undated], date(2026, 8, 24), date(2026, 8, 30))
         self.assertEqual(accepted, [])
         self.assertEqual(excluded, 1)
+
+    @patch("youtube_search_assistant.research.get_resource_governor")
+    @patch("youtube_search_assistant.research.enrich_entries")
+    @patch("youtube_search_assistant.research.search_entries")
+    def test_date_window_shortlist_skips_known_stale_results(
+        self, search_entries, enrich_entries, get_resource_governor
+    ):
+        stale = self.candidate(
+            id="stale-top",
+            title="Python tutorial",
+            description="Python tutorial",
+            upload_date="2020-01-01",
+            view_count=10_000_000,
+            channel_follower_count=5_000_000,
+        )
+        eligible = self.candidate(
+            id="eligible-second",
+            title="Practical coding lesson",
+            description="Python basics for beginners",
+            upload_date="2026-08-15",
+            view_count=100,
+            channel_follower_count=100,
+        )
+        search_entries.side_effect = [[stale, eligible], [], []]
+        enrich_entries.side_effect = lambda items, limit, _logger: items[:limit]
+        get_resource_governor.return_value.update.return_value.state.value = "NORMAL"
+
+        result = discover(
+            "Python tutorial",
+            date(2026, 8, 1),
+            date(2026, 8, 31),
+            search_per_query=3,
+            result_limit=1,
+        )
+
+        self.assertEqual([candidate["id"] for candidate in result["candidates"]], ["eligible-second"])
 
     def test_empty_objective_is_rejected(self):
         with self.assertRaises(ValueError):
